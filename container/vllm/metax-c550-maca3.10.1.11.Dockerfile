@@ -23,7 +23,8 @@
 # vllm_metax auto-registers as the MACA platform plugin (an empty allowlist would
 # load no plugins).
 #
-# Verify goal (import-only): `import torch, vllm, vllm_metax`, vllm_metax is the
+# Verify goal (import-only): torch, torchvision, torchaudio, flash_attn,
+# flashinfer, apex, flagcx, vllm and vllm_metax all import; vllm_metax is the
 # registered vLLM platform, and `torch.cuda.is_available()` is reported.
 #
 # See container/README.md "Standalone per-vendor Dockerfiles".
@@ -55,6 +56,7 @@ ENV UV_HTTP_TIMEOUT=600
 # (handled on the runner).
 ARG FLAGOS_PYPI_DAILY=https://resource.flagos.net/repository/flagos-pypi-daily/simple
 ARG FLAGOS_PYPI=https://resource.flagos.net/repository/flagos-pypi-metax/simple
+ARG MACA_PYPI=https://repos.metax-tech.com/r/maca-pypi/simple
 ARG EXTRA_PYPI=https://mirrors.cloud.tencent.com/pypi/simple
 
 # MetaX vendor wheels, pinned by sha256 direct URL (index-independent). vllm_metax
@@ -105,18 +107,18 @@ RUN uv pip install --python /flagos/bin/python --no-deps \
         --index-url "${EXTRA_PYPI}" \
         "${TORCH_WHEEL}"
 
-# Packages to keep OUT of the vllm_metax deps-on resolution below: the base MetaX
-# ABI stack (numpy/torch/torchvision/torchaudio/torchcodec), the /opt/flagtree
-# triton (on PYTHONPATH, not a site-packages dist), flagcx, and every pinned
-# MetaX vendor + compiled wheel vllm_metax declares (apache-tvm-ffi, mcoplib, apex,
-# the flash/mamba/rotary fused kernels, tilelang, deep_gemm, lmcache, mixl,
-# mooncake, ...). The base image, the torch-2.10 rollback and the direct-URL wheels
-# already provide these; --excludes drops them from resolution with no error even
-# when vllm_metax requires them, so none is re-pinned to a +metax/+maca build
-# absent from these indexes. Written one bare name per line; override via
-# --build-arg UV_EXCLUDE_PKGS=... to retune. Assumes the base ships a uv new enough
-# for --excludes (verified on uv 0.13.9); add `pip install -U uv` here if not.
-ARG UV_EXCLUDE_PKGS="numpy torch torchvision torchaudio torchcodec triton flagtree flagtree-metax flagcx apex block_sparse_attn apache-tvm-ffi mcoplib mcpy tilelang deep_gemm lmcache mixl mooncake-transfer-engine maca-python xgrammar causal_conv1d dropout_layer_norm flash_attn flash_attn_3 flash_mla flashinfer fused_dense_lib mamba_ssm mctlassEx rotary_emb xentropy_cuda_lib deep_ep torch-c-dlpack-ext"
+# Packages to keep OUT of the vllm_metax deps-on resolution below. Keep this
+# list limited to packages the base image actually provides, plus the MetaX
+# wheels installed explicitly later in this file: the base MetaX ABI stack
+# (numpy/torch/torchvision/torchaudio/torchcodec), the /opt/flagtree triton,
+# flagcx, and the pinned apache-tvm-ffi/mcoplib/xgrammar/flash/apex/
+# block_sparse_attn wheels. Everything else -- mctlassEx, tilelang, deep_gemm,
+# lmcache, mamba_ssm, mcpy, mooncake, deep_ep, ... -- MUST stay in the deps-on
+# resolution: vllm_metax declares them, and the base does not provide them.
+# Excluding a package that is absent makes uv skip it silently, which is exactly
+# how mctlassEx went missing and broke the bf16 fused-MoE baseline. Written one
+# bare name per line; override via --build-arg UV_EXCLUDE_PKGS=... to retune.
+ARG UV_EXCLUDE_PKGS="numpy torch torchvision torchaudio torchcodec triton flagtree flagtree-metax flagcx apex apache-tvm-ffi mcoplib xgrammar flash_attn flash_mla flashinfer block_sparse_attn"
 RUN printf '%s\n' ${UV_EXCLUDE_PKGS} > /etc/flagos-uv-excludes.txt \
     && cat /etc/flagos-uv-excludes.txt
 
@@ -137,47 +139,72 @@ RUN uv pip install --python /flagos/bin/python --no-deps \
         "${APACHE_TVM_FFI_WHEEL}" \
         "${MCOPLIB_WHEEL}"
 
-# vllm_metax adapter, installed DEPS-ON (with --excludes) so its pure-Python
-# runtime closure -- pyzmq, cbor2, requests, psutil, starlette, transformers,
-# fastapi, ... -- resolves automatically instead of being hand-listed and kept in
-# sync by chasing ModuleNotFoundError. The maca fork's metadata is the right source
-# for a MetaX image: it carries no nvidia-* deps, unlike upstream vLLM. --excludes
-# holds the base torch / triton (FlagTree) / numpy / flagcx matrix and the pinned
-# MetaX vendor wheels installed above, so the deps-on resolution adds only the
-# portable runtime deps. The exact vllm_metax 0.30.0 closure was dry-run resolved
-# (142 packages, no nvidia-*) against FLAGOS_PYPI + EXTRA_PYPI with this exclude
-# list before landing.
+# vllm_metax adapter, installed DEPS-ON (with --excludes) so its runtime closure
+# -- pyzmq, cbor2, starlette, mctlassEx, tilelang, deep_gemm, ... -- resolves
+# automatically. MACA_PYPI is required here: the MetaX-specific wheels live on
+# repos.metax-tech.com, not on FLAGOS_PYPI or the Tencent mirror. Without it the
+# resolver fails on the first vendor wheel (for example causal-conv1d); with the
+# old, oversized exclude list it silently skipped them instead. --excludes now
+# keeps only the base ABI stack and the explicitly pinned wheels.
 RUN uv pip install --python /flagos/bin/python \
-        --index-url "${FLAGOS_PYPI}" --extra-index-url "${EXTRA_PYPI}" \
+        --index-url "${FLAGOS_PYPI}" \
+        --extra-index-url "${MACA_PYPI}" \
+        --extra-index-url "${EXTRA_PYPI}" \
         --index-strategy unsafe-best-match \
         --excludes /etc/flagos-uv-excludes.txt \
         "${VLLM_METAX_WHEEL}"
 
-# Replace flagcx and torchaudio with torch-2.10 ABI builds. The base image ships
-# both compiled against its torch 2.13 ABI, which the torch 2.10 rollback above
-# breaks. flagcx (the FlagOS collective-comm library that FlagTree uses for
-# multi-GPU) registers as a torch device-backend extension torch auto-loads on
-# every `import torch`; its base _C.so references a torch 2.13 symbol
-# (c10::ValueError) absent from torch 2.10, so the autoload raises "undefined
-# symbol ... Failed to load the backend extension: flagcx" and every `import
-# torch` in the image then fails. torchaudio has the same orphaned-ABI break.
+# Replace every base compiled wheel with a torch-2.10 ABI build. The base image
+# ships torchvision, torchaudio, torchcodec, flash_attn, flashinfer, flash_mla,
+# flash-linear-attention, apex and flagcx compiled against torch 2.13; the
+# rollback above breaks all of them. torchvision fails at import
+# (`torchvision::nms` is missing), flash_attn fails to load (`c10::ValueError`
+# undefined), and the rest fail only when a kernel is first used. flagcx (the
+# FlagOS collective-comm library that FlagTree uses for multi-GPU) registers as
+# a torch device-backend extension torch auto-loads on every `import torch`; its
+# base _C.so references a torch 2.13 symbol absent from torch 2.10, so the
+# autoload raises "undefined symbol ... Failed to load the backend extension:
+# flagcx" and every `import torch` in the image then fails.
 #
 # flagcx's _C.so binds to the torch VERSION, not the maca label: the MACA SDK
 # sonames (mccl/mcruntime/mccompiler) are resolved from the runtime at load, not
 # shipped in the wheel. So the torch-2.10 flagcx build -- published as
 # flagcx-0.14.1+maca3.8.1.3 (built against torch 2.10.0+metax3.8.1.0) -- is the
 # one that loads against this torch 2.10.0+metax3.9.0.8 stack, even though the
-# maca label differs; no maca3.9.0 flagcx is published anywhere. torchaudio has
-# an exact-stack build (metax3.9.0.8/torch2.10). Both --no-deps so neither
+# maca label differs; no maca3.9.0 flagcx is published anywhere. All other
+# wheels have exact metax3.9.0.8/torch2.10 builds. Install --no-deps so none
 # re-pins torch/numpy; uninstall first so the direct-URL wheels cleanly replace
 # the base's torch-2.13 builds.
 ARG FLAGCX_WHEEL=https://resource.flagos.net/repository/flagos-pypi-metax/packages/flagcx/0.14.1+maca3.8.1.3/flagcx-0.14.1+maca3.8.1.3-cp312-cp312-linux_x86_64.whl#sha256=284585750cad8cc9f02d4a9f0c83e7a76e4ed635d86686a13fe55d330f91a268
 ARG TORCHAUDIO_WHEEL=https://repos.metax-tech.com/r/maca-pypi/packages/torchaudio/2.4.1+metax3.9.0.8torch2.10/torchaudio-2.4.1+metax3.9.0.8torch2.10-cp312-cp312-linux_x86_64.whl#sha256=29ba10444d52633d4bdf02286292a86051ce0b0fa778af4d3b292eae5d1a8698
-RUN uv pip uninstall --python /flagos/bin/python torchaudio flagcx || true \
+# The torch rollback leaves every base wheel built against torch 2.13 on an
+# incompatible ABI. torchvision fails at import (`torchvision::nms` is missing),
+# flash_attn fails to load (`c10::ValueError` undefined), and the remaining
+# flash/apex/torchcodec wheels are latent failures. Pin the matching MetaX
+# torch-2.10 builds here and replace the base copies below.
+ARG TORCHVISION_WHEEL=https://repos.metax-tech.com/r/maca-pypi/packages/torchvision/0.25.0+metax3.9.0.8torch2.10/torchvision-0.25.0+metax3.9.0.8torch2.10-cp312-cp312-linux_x86_64.whl#sha256=d18743f570a27d5500e2e1032c086000fe94aa09d823c2db31fdb96f557d3a7c
+ARG TORCHCODEC_WHEEL=https://repos.metax-tech.com/r/maca-pypi/packages/torchcodec/0.6.0+metax3.9.0.8torch2.10/torchcodec-0.6.0+metax3.9.0.8torch2.10-cp312-cp312-linux_x86_64.whl#sha256=19e889b7ab63244280c57bfe748d3362fd61d4ae893682d21c29f3b0b3ab5998
+ARG FLASH_ATTN_WHEEL=https://repos.metax-tech.com/r/maca-pypi/packages/flash-attn/2.6.3+metax3.9.0.8torch2.10/flash_attn-2.6.3+metax3.9.0.8torch2.10-cp312-cp312-linux_x86_64.whl#sha256=006bedf51877c5a1b01a6790d5688c249c520065b980ef2fcd54d33ac84a32ae
+ARG FLASHINFER_WHEEL=https://repos.metax-tech.com/r/maca-pypi/packages/flashinfer/0.2.6+metax3.9.0.8torch2.10/flashinfer-0.2.6+metax3.9.0.8torch2.10-cp312-cp312-linux_x86_64.whl#sha256=1a8025793de99c0ae97efa823845e00b5e89bc4826de3a04392595f3685de5af
+ARG FLASH_MLA_WHEEL=https://repos.metax-tech.com/r/maca-pypi/packages/flash-mla/1.0.1+metax3.9.0.8torch2.10/flash_mla-1.0.1+metax3.9.0.8torch2.10-cp312-cp312-linux_x86_64.whl#sha256=842eb5a6940ffd1ebbae9656b896284e22f533c04f6885337538f19a93f24a80
+ARG FLA_WHEEL=https://repos.metax-tech.com/r/maca-pypi/packages/flash-linear-attention/0.5.0+metax3.9.0.8torch2.10/flash_linear_attention-0.5.0+metax3.9.0.8torch2.10-cp312-cp312-linux_x86_64.whl#sha256=ccb08d5ae7bc08d592c0879055e764f41155b947b6f337605a05e46e02b1767c
+ARG APEX_WHEEL=https://repos.metax-tech.com/r/maca-pypi/packages/apex/0.1+metax3.9.0.8torch2.10/apex-0.1+metax3.9.0.8torch2.10-cp312-cp312-linux_x86_64.whl#sha256=dd7549c0b72bc1e65822dbce426b44224cab1c48649771681d7567f5f4995d89
+ARG BLOCK_SPARSE_ATTN_WHEEL=https://repos.metax-tech.com/r/maca-pypi/packages/block-sparse-attn/0.0.2+metax3.9.0.8torch2.10/block_sparse_attn-0.0.2+metax3.9.0.8torch2.10-cp312-cp312-linux_x86_64.whl#sha256=1ea813d792fab8c98cffae823be01b5a9b3bbdba0a29224b173d143240000284
+RUN uv pip uninstall --python /flagos/bin/python \
+        torchaudio torchvision torchcodec \
+        flash_attn flashinfer flash_mla flash-linear-attention apex block_sparse_attn flagcx || true \
     && uv pip install --python /flagos/bin/python --no-deps \
         --index-url "${EXTRA_PYPI}" \
         "${FLAGCX_WHEEL}" \
-        "${TORCHAUDIO_WHEEL}"
+        "${TORCHAUDIO_WHEEL}" \
+        "${TORCHVISION_WHEEL}" \
+        "${TORCHCODEC_WHEEL}" \
+        "${FLASH_ATTN_WHEEL}" \
+        "${FLASHINFER_WHEEL}" \
+        "${FLASH_MLA_WHEEL}" \
+        "${FLA_WHEEL}" \
+        "${APEX_WHEEL}" \
+        "${BLOCK_SPARSE_ATTN_WHEEL}"
 
 # optest metax-group test extras (scikit-learn, xgboost). These are NOT in vLLM's
 # or vllm_metax's own dependency closure -- the deps-on step above does not pull
