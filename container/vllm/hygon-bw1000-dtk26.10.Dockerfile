@@ -92,6 +92,7 @@ RUN set -eux; \
 # The 2612042108 build also ships gfx936 kernels for BW1000.
 ARG VLLM_VERSION=0.33.0+dtk2610.torch2130.2612042108.g6d95a5
 ARG AITER_VERSION=0.1.9+dtk2610.torch2130.2612041227.g4c011b
+ARG BOLTOPS_VERSION=0.1.0+dtk2610.torch2130.2611181527.g5cf3ec
 ARG HCU_VLLM_DAS_PLUGIN_VERSION=0.33.0+hcu.2612091032.g3be495
 ARG DTK_INDEX_URL=https://pypi.sourcefind.cn/nightly/dtk/
 ARG EXTRA_PYPI=https://mirrors.aliyun.com/pypi/simple
@@ -245,6 +246,18 @@ RUN uv pip install \
         --excludes /etc/flagos-uv-excludes.txt \
         --index-url "${EXTRA_PYPI}" \
         "pandas<3"
+# BoltOPs is AITER's optional triton extra dependency: the HCU Triton/TileLang
+# operator library backing aiter.ops.triton.fused_moe and the AITER ASM helper
+# paths. It is not part of FlagTree; the pinned /opt/flagtree tree above still
+# provides Triton. Pin the dtk2610/torch2130 build because the sourcefind nightly
+# index also carries newer dtk2704 builds. Install before the vendor DAS stack so
+# uv can still probe the interpreter without the host-mounted libamd_smi.so; the
+# wheel is pure Python and its base deps (packaging, torch) are already present.
+RUN uv pip install \
+        --python "$(command -v python3 || command -v python)" \
+        --no-cache --break-system-packages --no-deps \
+        --index-url "${DTK_INDEX_URL}" --allow-insecure-host pypi.sourcefind.cn \
+        "boltops==${BOLTOPS_VERSION}"
 
 # Vendor DAS vLLM (ROCm/HIP build). Deps-on so vLLM's pure-Python requirements
 # resolve from the extra mirror; the base's vendor torch 2.13.0 already satisfies
