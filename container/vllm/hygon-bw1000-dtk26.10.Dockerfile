@@ -32,9 +32,10 @@
 # direct site-packages install would be shadowed by /opt/flagtree and never apply.
 #
 # Image preparation stays in this vendor image: apt-install kmod /
-# libgflags-dev / libgoogle-glog-dev (the Hygon torch wheel forces
-# C10_USE_GFLAGS / C10_USE_GLOG, so anything including torch/extension.h needs
-# them, and lightop needs lsmod via rocminfo), and set the persistent
+# libgflags-dev / libgoogle-glog-dev / libnuma-dev (the Hygon torch wheel
+# forces C10_USE_GFLAGS / C10_USE_GLOG, so anything including torch/extension.h
+# needs them, lightop needs lsmod via rocminfo, and libnuma-dev supplies the
+# unversioned libnuma.so that rocSHMEM dlopens), and set the persistent
 # AITER_CODE_OBJECT_VERSION=5 required because the DTK runtime rejects aicc's
 # default v4 code objects.
 #
@@ -70,8 +71,10 @@ ENV UV_HTTP_TIMEOUT=600
 # C10_USE_GFLAGS / C10_USE_GLOG in its CMake macros, so anything that includes
 # torch/extension.h needs the gflags/glog headers; neither ships in the image
 # nor exists on PyPI. lightop also needs lsmod (kmod) via rocminfo to detect
-# the CU count during plugin initialization. DEBIAN_FRONTEND is scoped to this
-# RUN so it does not leak into the final image environment.
+# the CU count during plugin initialization. rocSHMEM's NUMAWrapper dlopens
+# bare libnuma.so; libnuma1 only installs libnuma.so.1, so libnuma-dev is
+# required to provide the unversioned symlink. DEBIAN_FRONTEND is scoped to
+# this RUN so it does not leak into the final image environment.
 #
 # Point apt at a China mirror (Tsinghua) first, matching the ascend image: the
 # base ships the official archive/security.ubuntu.com sources, slow and flaky
@@ -85,7 +88,7 @@ RUN set -eux; \
         sed -i -E "s#(archive|security|ports)\.ubuntu\.com#${APT_MIRROR}#g" "$f" || true; \
     done; \
     apt-get update; \
-    apt-get install -y --no-install-recommends kmod libgflags-dev libgoogle-glog-dev; \
+    apt-get install -y --no-install-recommends kmod libgflags-dev libgoogle-glog-dev libnuma-dev; \
     rm -rf /var/lib/apt/lists/*
 
 # The earlier 2612041232 build of the same revision only targets gfx938.
