@@ -96,6 +96,7 @@ RUN set -eux; \
 ARG VLLM_VERSION=0.33.0+dtk2610.torch2130.2612042108.g6d95a5
 ARG AITER_VERSION=0.1.9+dtk2610.torch2130.2612041227.g4c011b
 ARG BOLTOPS_VERSION=0.1.0+dtk2610.torch2130.2611181527.g5cf3ec
+ARG DEEP_EP_VERSION=1.1.1+dtk2610.torch2130.2612171740.ga047e1
 ARG HCU_VLLM_DAS_PLUGIN_VERSION=0.33.0+hcu.2612091032.g3be495
 ARG DTK_INDEX_URL=https://pypi.sourcefind.cn/nightly/dtk/
 ARG EXTRA_PYPI=https://mirrors.aliyun.com/pypi/simple
@@ -261,6 +262,16 @@ RUN uv pip install \
         --no-cache --break-system-packages --no-deps \
         --index-url "${DTK_INDEX_URL}" --allow-insecure-host pypi.sourcefind.cn \
         "boltops==${BOLTOPS_VERSION}"
+
+# DeepEP, the expert-parallel communication library used by the HCU operator
+# runtime and an optional hcu-adapter runtime-kernel component. Pin the
+# dtk2610/torch2130 build from the sourcefind nightly index. Its bundled
+# rocSHMEM dlopens bare libnuma.so, provided by libnuma-dev installed above.
+RUN uv pip install \
+        --python "$(command -v python3 || command -v python)" \
+        --no-cache --break-system-packages --no-deps \
+        --index-url "${DTK_INDEX_URL}" --allow-insecure-host pypi.sourcefind.cn \
+        "deep_ep==${DEEP_EP_VERSION}"
 
 # Vendor DAS vLLM (ROCm/HIP build). Deps-on so vLLM's pure-Python requirements
 # resolve from the extra mirror; the base's vendor torch 2.13.0 already satisfies
