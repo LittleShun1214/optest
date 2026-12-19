@@ -95,6 +95,8 @@ RUN set -eux; \
 # The 2612042108 build also ships gfx936 kernels for BW1000.
 ARG VLLM_VERSION=0.33.0+dtk2610.torch2130.2612042108.g6d95a5
 ARG AITER_VERSION=0.1.9+dtk2610.torch2130.2612041227.g4c011b
+# Pulled by aiter's optional triton extra; pinned through the resolver
+# constraints file created below.
 ARG BOLTOPS_VERSION=0.1.0+dtk2610.torch2130.2611181527.g5cf3ec
 ARG DEEP_EP_VERSION=1.1.1+dtk2610.torch2130.2612171740.ga047e1
 ARG HCU_VLLM_DAS_PLUGIN_VERSION=0.33.0+hcu.2612091032.g3be495
@@ -127,10 +129,13 @@ ARG FLAGTREE_PIN=0.7.1.dev20261207
 ARG UV_EXCLUDE_PKGS="numpy torch triton"
 
 # Bootstrap a uv new enough for --excludes (a cached no-op when the base image
-# already ships one) and write the exclude list, one bare name per line.
+# already ships one), write the exclude list, and pin BoltOPs for the resolver
+# when aiter's optional triton extra pulls it.
 RUN pip install --no-cache-dir -U --index-url "${EXTRA_PYPI}" uv \
     && printf '%s\n' ${UV_EXCLUDE_PKGS} > /etc/flagos-uv-excludes.txt \
-    && cat /etc/flagos-uv-excludes.txt
+    && printf 'boltops==%s\n' "${BOLTOPS_VERSION}" > /etc/flagos-uv-constraints.txt \
+    && cat /etc/flagos-uv-excludes.txt \
+    && cat /etc/flagos-uv-constraints.txt
 
 # FlagTree (triton) for dtk2610: REPLACE the base's /opt/flagtree tree with the
 # pinned daily wheel, via the repo-wide staging-and-swap convention (AGENTS.md
@@ -250,18 +255,6 @@ RUN uv pip install \
         --excludes /etc/flagos-uv-excludes.txt \
         --index-url "${EXTRA_PYPI}" \
         "pandas<3"
-# BoltOPs is AITER's optional triton extra dependency: the HCU Triton/TileLang
-# operator library backing aiter.ops.triton.fused_moe and the AITER ASM helper
-# paths. It is not part of FlagTree; the pinned /opt/flagtree tree above still
-# provides Triton. Pin the dtk2610/torch2130 build because the sourcefind nightly
-# index also carries newer dtk2704 builds. Install before the vendor DAS stack so
-# uv can still probe the interpreter without the host-mounted libamd_smi.so; the
-# wheel is pure Python and its base deps (packaging, torch) are already present.
-RUN uv pip install \
-        --python "$(command -v python3 || command -v python)" \
-        --no-cache --break-system-packages --no-deps \
-        --index-url "${DTK_INDEX_URL}" --allow-insecure-host pypi.sourcefind.cn \
-        "boltops==${BOLTOPS_VERSION}"
 
 # DeepEP, the expert-parallel communication library used by the HCU operator
 # runtime and an optional hcu-adapter runtime-kernel component. Pin the
@@ -288,15 +281,18 @@ RUN uv pip install \
         "vllm==${VLLM_VERSION}"
 
 # aiter kernel library for the ROCm vLLM backend, pinned to the matching
-# dtk2610/torch2130 build from the same nightly index.
+# dtk2610/torch2130 build from the same nightly index. Its optional triton extra
+# pulls BoltOPs (the HCU Triton/TileLang operator library); the constraint file
+# keeps the pinned BoltOPs build. FlagTree remains the Triton provider.
 RUN uv pip install \
         --python "$(command -v python3 || command -v python)" \
         --no-cache --break-system-packages \
         --index-strategy unsafe-best-match \
         --excludes /etc/flagos-uv-excludes.txt \
+        --constraints /etc/flagos-uv-constraints.txt \
         --index-url "${DTK_INDEX_URL}" --allow-insecure-host pypi.sourcefind.cn \
         --extra-index-url "${EXTRA_PYPI}" \
-        "aiter==${AITER_VERSION}"
+        "aiter[triton]==${AITER_VERSION}"
 
 # HYGON DAS vLLM plugin: the DAS model / quantization extensions (module
 # hcu_vllm_das) that the serving and operator paths dispatch to on top of the
