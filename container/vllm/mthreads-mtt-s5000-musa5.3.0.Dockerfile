@@ -227,13 +227,14 @@ RUN uv pip install \
         "ml-dtypes==${ML_DTYPES_MUSA}"
 
 # Complete the vllm_musa [musa] extra. These wheels are all built for MUSA and are
-# index-independent direct URLs; --no-deps keeps the base torch/torch_musa stack and
-# the pinned FlagTree/numpy untouched. deep-gemm is the MThreads-specific build
+# index-independent direct URLs; their only dependencies are the already-installed
+# MATE 0.2.8.post2 (flash/deep-gemm extras) and base torch (torch-c-dlpack-ext), so
+# dependency resolution stays enabled. deep-gemm is the MThreads-specific build
 # required by the fused-MoE path (the public deep-gemm package is not equivalent).
 # Installed after MATE so the MUSA extra versions win over any MATE deps-on choice.
 RUN uv pip install \
         --python "$(command -v python3 || command -v python)" \
-        --no-cache --break-system-packages --no-deps \
+        --no-cache --break-system-packages \
         --index-url "${MUSA_DIRECT_INDEX_URL}" \
         "${MATE_MUBIN_WHEEL}" \
         "${FLASH_ATTN_3_WHEEL}" \
